@@ -35,6 +35,35 @@ def test_match_events_requires_time_proximity_not_just_name():
     assert pairs[0].exchange_event.event_id == "ex1"
 
 
+def test_match_events_rejects_reversed_home_and_away_at_same_kickoff():
+    kickoff = datetime(2026, 8, 20, 15, 0, tzinfo=timezone.utc)
+    bookmaker = Event(
+        provider="bet365", event_id="bk1", name="Arsenal vs Chelsea",
+        sport_key="soccer", start_time=kickoff,
+    )
+    reversed_exchange = Event(
+        provider="betfair", event_id="ex1", name="Chelsea v Arsenal",
+        sport_key="soccer", start_time=kickoff,
+    )
+
+    assert match_events([bookmaker], [reversed_exchange], threshold=80) == []
+
+
+def test_match_events_positionally_handles_team_aliases():
+    kickoff = datetime(2026, 8, 20, 15, 0, tzinfo=timezone.utc)
+    bookmaker = Event(
+        provider="bet365", event_id="bk1", name="Man Utd vs Spurs",
+        sport_key="soccer", start_time=kickoff,
+    )
+    exchange = Event(
+        provider="betfair", event_id="ex1", name="Manchester United v Tottenham Hotspur",
+        sport_key="soccer", start_time=kickoff,
+    )
+
+    pairs = match_events([bookmaker], [exchange], threshold=80)
+    assert len(pairs) == 1
+
+
 def test_match_events_does_not_reuse_an_exchange_event():
     kickoff = datetime(2026, 8, 20, 15, 0, tzinfo=timezone.utc)
     bk_events = [

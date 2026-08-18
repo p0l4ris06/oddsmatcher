@@ -20,6 +20,7 @@ from core.models import Event, MatchedPair, Selection
 
 _PUNCTUATION_RE = re.compile(r"[^\w\s]")
 _WHITESPACE_RE = re.compile(r"\s+")
+_FIXTURE_SEPARATOR_RE = re.compile(r"\s+(?:vs?\.?|versus|@)\s+", re.IGNORECASE)
 
 # Common naming variants that otherwise depress the fuzzy score below
 # threshold. Deliberately conservative — this is a normalisation aid, not a
@@ -47,6 +48,26 @@ def is_match(name_a: str, name_b: str, threshold: int = 80) -> bool:
 
 def name_score(name_a: str, name_b: str) -> float:
     return fuzz.token_sort_ratio(normalize(name_a), normalize(name_b))
+
+
+def fixture_score(name_a: str, name_b: str, threshold: int) -> float | None:
+    """Score a fixture while preserving home/away participant positions.
+
+    If both names expose a recognised fixture separator, each side must meet
+    the threshold independently. This prevents token sorting from treating a
+    reversed fixture as identical. Non-fixture names retain the legacy whole-
+    string score for sports whose event labels do not use home/away notation.
+    """
+    sides_a = _FIXTURE_SEPARATOR_RE.split(name_a.strip(), maxsplit=1)
+    sides_b = _FIXTURE_SEPARATOR_RE.split(name_b.strip(), maxsplit=1)
+    if len(sides_a) == 2 and len(sides_b) == 2:
+        home_score = name_score(sides_a[0], sides_b[0])
+        away_score = name_score(sides_a[1], sides_b[1])
+        if home_score < threshold or away_score < threshold:
+            return None
+        return (home_score + away_score) / 2
+    score = name_score(name_a, name_b)
+    return score if score >= threshold else None
 
 
 def match_events(
@@ -82,8 +103,8 @@ def match_events(
             if abs(bk_event.start_time - ex_event.start_time) > max_delta:
                 continue
 
-            score = name_score(bk_event.name, ex_event.name)
-            if score > best_score:
+            score = fixture_score(bk_event.name, ex_event.name, threshold)
+            if score is not None and score > best_score:
                 best_score = score
                 best_candidate = ex_event
 

@@ -1,26 +1,12 @@
-"""
-The Odds API client (the-odds-api.com) -- async version. A licensed
-third-party odds aggregator, used instead of scraping individual bookmaker
-SPAs directly.
+"""Async client for The Odds API v4.
 
-Free tier: 500 credits/month, no card required, at time of writing. Credit
-cost per call = number_of_markets * number_of_regions, so keep `markets`
-and `regions` narrow during development. Coverage is roughly 40 mainstream
-UK/EU/US soft bookmakers (Bet365, William Hill, DraftKings, FanDuel, etc) --
-it does not include Betfair Exchange or sharp books like Pinnacle, which is
-fine here since the exchange side is covered separately by the Betfair/
-Smarkets clients. Verify current limits and coverage at the-odds-api.com
-before relying on them, since aggregator pricing/coverage shifts over time.
-
-Docs: https://the-odds-api.com/liveapi/guides/v4/
-
-Never cached -- these are live prices, and this project only makes one call
-per sport per fetch anyway, so there's no redundant-request problem to
-optimise away here. What's cheap to reuse is the connection: one
-httpx.AsyncClient for the process lifetime instead of a new one per call.
+Generic sport names used by the app (for example ``soccer`` or ``basketball``)
+are resolved through the provider's free ``/sports`` discovery endpoint. A
+provider-specific key such as ``soccer_epl`` is used directly.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 import httpx
@@ -38,24 +24,48 @@ class TheOddsAPIClient(BookmakerOddsProvider):
         self.api_key = api_key
         self.regions = regions
         self._client = httpx.AsyncClient(timeout=timeout)
+        self._active_sports: list[dict] | None = None
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
     async def list_sports(self) -> list[dict]:
-        resp = await self._client.get(f"{BASE_URL}/sports", params={"apiKey": self.api_key})
-        resp.raise_for_status()
-        return resp.json()
+        response = await self._client.get(
+            f"{BASE_URL}/sports", params={"apiKey": self.api_key}
+        )
+        response.raise_for_status()
+        sports = response.json()
+        self._active_sports = sports
+        return sports
+
+    async def _resolve_sport_keys(self, sport_key: str) -> list[str]:
+        # Provider keys contain a competition suffix (soccer_epl,
+        # basketball_nba, etc.). Keys already in that form need no discovery.
+        if "_" in sport_key:
+            return [sport_key]
+
+        sports = self._active_sports
+        if sports is None:
+            sports = await self.list_sports()
+        prefix = f"{sport_key.lower()}_"
+        return [
+            sport["key"]
+            for sport in sports
+            if sport.get("active", True)
+            and str(sport.get("key", "")).lower().startswith(prefix)
+        ]
 
     async def get_odds(self, sport_key: str) -> list[Event]:
-        """
-        Returns one Event per (fixture, bookmaker) pair -- not one Event per
-        fixture -- because downstream you need each bookmaker's own price to
-        actually place the qualifying/free bet there. The entity resolver
-        matches every one of these against the same exchange event just
-        fine, since they share the same name and kickoff time.
-        """
-        resp = await self._client.get(
+        sport_keys = await self._resolve_sport_keys(sport_key)
+        if not sport_keys:
+            raise ValueError(f"No active The Odds API sport keys found for {sport_key!r}")
+        fixture_groups = await asyncio.gather(
+            *(self._get_odds_for_key(provider_key) for provider_key in sport_keys)
+        )
+        return [event for group in fixture_groups for event in group]
+
+    async def _get_odds_for_key(self, sport_key: str) -> list[Event]:
+        response = await self._client.get(
             f"{BASE_URL}/sports/{sport_key}/odds",
             params={
                 "apiKey": self.api_key,
@@ -64,8 +74,8 @@ class TheOddsAPIClient(BookmakerOddsProvider):
                 "oddsFormat": "decimal",
             },
         )
-        resp.raise_for_status()
-        fixtures = resp.json()
+        response.raise_for_status()
+        fixtures = response.json()
 
         events: list[Event] = []
         for fixture in fixtures:
@@ -73,7 +83,10 @@ class TheOddsAPIClient(BookmakerOddsProvider):
             start_time = _parse_iso(fixture["commence_time"])
 
             for bookmaker in fixture.get("bookmakers", []):
-                h2h_market = next((m for m in bookmaker.get("markets", []) if m["key"] == "h2h"), None)
+                h2h_market = next(
+                    (market for market in bookmaker.get("markets", []) if market["key"] == "h2h"),
+                    None,
+                )
                 if not h2h_market:
                     continue
                 selections = [

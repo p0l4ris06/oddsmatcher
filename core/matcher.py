@@ -73,7 +73,7 @@ async def find_opportunities(
 
             if mode == OpportunityMode.QUALIFYING:
                 lay_stake = qualifying_lay_stake(stake, back_odds, lay_odds, commission)
-                rating = qualifying_rating_percentage(back_odds, lay_odds)
+                rating = qualifying_rating_percentage(back_odds, lay_odds, commission)
             else:
                 lay_stake = free_bet_snr_lay_stake(stake, back_odds, lay_odds, commission)
                 rating = free_bet_snr_rating_percentage(back_odds, lay_odds, commission)

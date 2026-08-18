@@ -6,7 +6,7 @@ betting calculators (Oddsmonkey, Profit Accumulator, and equivalents):
 
 Standard Qualifying Bet (own money, stake returned if you win the back bet):
     Lay_Stake  = (Back_Stake * Back_Odds) / (Lay_Odds - Commission)
-    Rating %   = (Back_Odds / Lay_Odds) * 100
+    Rating %   = (Back_Odds * (1 - Commission) / (Lay_Odds - Commission)) * 100
 
 Free Bet, Stake Not Returned (SNR):
     Lay_Stake  = (Free_Bet_Stake * (Back_Odds - 1)) / (Lay_Odds - Commission)
@@ -25,10 +25,14 @@ def qualifying_lay_stake(back_stake: float, back_odds: float, lay_odds: float, c
     return (back_stake * back_odds) / (lay_odds - commission)
 
 
-def qualifying_rating_percentage(back_odds: float, lay_odds: float) -> float:
-    if lay_odds <= 0:
-        raise ValueError("lay_odds must be positive")
-    return (back_odds / lay_odds) * 100
+def qualifying_rating_percentage(
+    back_odds: float, lay_odds: float, commission: float = 0.0
+) -> float:
+    """Percentage of the back stake retained after equalizing both outcomes."""
+    denominator = lay_odds - commission
+    if denominator <= 0:
+        raise ValueError("lay_odds - commission must be positive")
+    return ((back_odds * (1 - commission)) / denominator) * 100
 
 
 def free_bet_snr_lay_stake(free_bet_stake: float, back_odds: float, lay_odds: float, commission: float = 0.0) -> float:

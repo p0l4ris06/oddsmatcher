@@ -92,11 +92,8 @@ def test_find_opportunities_end_to_end():
     names = {r.selection_name for r in results}
     assert names == {"Arsenal", "Chelsea", "Draw"}
 
-    # Results must be ranked best-rating-first. Rating is a ratio (back/lay),
-    # not an absolute spread, so it's the Draw (3.4/3.5 = 97.14%) that wins
-    # here, not Arsenal (2.5/2.6 = 96.15%) despite Arsenal's odds being
-    # closer together in absolute terms -- a fixed 0.1 gap matters less
-    # relative to a higher odds baseline.
+    # Results must be ranked best-rating-first using the commission-aware
+    # equalized return for each back/lay pair.
     assert [r.selection_name for r in results] == ["Draw", "Chelsea", "Arsenal"]
     assert results[0].rating_percentage == max(r.rating_percentage for r in results)
 

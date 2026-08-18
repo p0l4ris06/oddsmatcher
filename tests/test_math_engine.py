@@ -17,9 +17,11 @@ def test_qualifying_lay_stake_matches_spec_formula():
     assert result == pytest.approx(expected)
 
 
-def test_qualifying_rating_percentage_matches_spec_formula():
-    result = qualifying_rating_percentage(back_odds=3.0, lay_odds=3.1)
-    assert result == pytest.approx((3.0 / 3.1) * 100)
+def test_qualifying_rating_percentage_matches_equalized_return_with_commission():
+    result = qualifying_rating_percentage(back_odds=3.0, lay_odds=3.1, commission=0.05)
+    expected_lay_stake = (50 * 3.0) / (3.1 - 0.05)
+    equalized_return = 50 * 3.0 - expected_lay_stake * (3.1 - 1)
+    assert result == pytest.approx((equalized_return / 50) * 100)
 
 
 def test_free_bet_snr_lay_stake_matches_spec_formula():
