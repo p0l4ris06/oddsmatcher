@@ -27,9 +27,6 @@ liquidity. Ships as a FastAPI JSON backend and a Streamlit dashboard.
   verified**: I only had secondary sources on Smarkets' login/listing
   semantics, not a first-hand read of docs.smarkets.com. Check it against
   the live reference before trusting it.
-- `core/bookmakers/oddspapi.py` — pure stub. Everything I found on OddsPapi
-  was their own marketing copy, not an API reference, so I left it rather
-  than hand over fabricated endpoint URLs.
 - No live order placement — this surfaces and rates opportunities; actually
   placing the back/lay bets is manual, or a next feature to build.
 

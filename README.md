@@ -40,7 +40,6 @@ core/
     smarkets.py           Smarkets Trading API — skeleton, needs doc verification
   bookmakers/
     odds_api.py            The Odds API — implemented, working
-    oddspapi.py             OddsPapi — stub, needs real endpoint docs
 main.py                  FastAPI backend
 app.py                   Streamlit dashboard
 tests/                   pytest coverage for the math engine and entity resolution
@@ -118,10 +117,7 @@ so keep queries narrow while testing). Put it in `THE_ODDS_API_KEY`.
 
 Coverage is roughly 40 mainstream UK/EU/US bookmakers; it doesn't include
 Betfair Exchange or sharp books, which is fine here since the exchange side is
-handled separately. If you outgrow it, `core/bookmakers/oddspapi.py` is a stub
-for OddsPapi (claims 350+ bookmakers on its free tier) — I couldn't verify its
-actual API reference first-hand, so that one needs you to fill in real endpoint
-details from your OddsPapi dashboard before it'll do anything.
+handled separately.
 
 ### 3. Smarkets (optional)
 

@@ -52,7 +52,6 @@ class SmarketsSettings:
 class OddsProviderSettings:
     provider: str = field(default_factory=lambda: os.getenv("ODDS_PROVIDER", "the_odds_api"))
     the_odds_api_key: Optional[str] = field(default_factory=lambda: os.getenv("THE_ODDS_API_KEY"))
-    oddspapi_key: Optional[str] = field(default_factory=lambda: os.getenv("ODDSPAPI_KEY"))
 
 
 @dataclass

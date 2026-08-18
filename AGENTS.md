@@ -18,7 +18,6 @@ flags opportunities where the required lay stake exceeds exchange liquidity.
 - `core/exchanges/smarkets.py` — same pattern, **not independently
   verified** — see "Needs attention" below.
 - `core/bookmakers/odds_api.py` — The Odds API v4. Implemented and working.
-- `core/bookmakers/oddspapi.py` — stub only, see below.
 - `main.py` — FastAPI; clients created and logged in once via a `lifespan`
   hook, not per-request.
 - `app.py` — Streamlit; deliberately does NOT persist an `httpx.AsyncClient`
@@ -43,9 +42,6 @@ flags opportunities where the required lay stake exceeds exchange liquidity.
 - `core/exchanges/smarkets.py` — login/listing endpoint semantics were
   pieced together from secondary sources, not a first-hand read of
   docs.smarkets.com. Verify before trusting it.
-- `core/bookmakers/oddspapi.py` — pure stub. No verified endpoint details
-  were available when this was written; fill in from OddsPapi's actual
-  dashboard docs rather than guessing.
 - No live order placement exists — this only surfaces/rates opportunities.
 
 ## Don't
