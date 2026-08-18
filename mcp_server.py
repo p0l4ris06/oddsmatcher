@@ -15,7 +15,10 @@ mcp = FastMCP("Oddsmatcher")
 
 @mcp.tool
 async def get_arbs(
-    sport: str, min_rating: float = 0.0, exchange: str = "betfair"
+    sport: str,
+    min_rating: float = 0.0,
+    exchange: str = "betfair",
+    my_free_bets: list[str] | None = None,
 ) -> str:
     """Return free-bet SNR opportunities above a minimum rating percentage.
 
@@ -23,6 +26,7 @@ async def get_arbs(
         sport: Generic sport name (such as ``soccer``) or a provider sport key.
         min_rating: Exclude opportunities at or below this SNR rating percentage.
         exchange: Exchange provider to query; currently ``betfair`` or ``smarkets``.
+        my_free_bets: Optional bookmaker names to include. Empty or omitted includes all.
     """
     exchange_name = exchange.strip().lower()
     if exchange_name not in {"betfair", "smarkets"}:
@@ -68,10 +72,17 @@ async def get_arbs(
         await bookmaker.aclose()
         await exchange_client.aclose()
 
+    allowed_bookmakers = {
+        name.strip().casefold() for name in (my_free_bets or []) if name.strip()
+    }
     profitable = [
         opportunity
         for opportunity in opportunities
         if opportunity.rating_percentage > min_rating
+        and (
+            not allowed_bookmakers
+            or opportunity.bookmaker.strip().casefold() in allowed_bookmakers
+        )
     ]
     if not profitable:
         return f"No {sport} SNR opportunities found above {min_rating:.2f}%."
@@ -79,15 +90,15 @@ async def get_arbs(
     lines = [
         f"{sport} free-bet SNR opportunities above {min_rating:.2f}%:",
     ]
-    lines.extend(
-        (
-            f"- {opportunity.event_name} — {opportunity.selection_name} at "
-            f"{opportunity.bookmaker}: {opportunity.rating_percentage:.3f}% SNR "
-            f"(back {opportunity.back_odds:.2f}, lay {opportunity.lay_odds:.2f} "
-            f"on {opportunity.exchange})"
+    for opportunity in profitable:
+        lines.extend(
+            [
+                f"\n{opportunity.event_name} — {opportunity.selection_name}",
+                f"SNR rating: {opportunity.rating_percentage:.3f}%",
+                f"Back: {opportunity.back_odds:.2f} at {opportunity.bookmaker}",
+                f"Lay: {opportunity.lay_odds:.2f} at {opportunity.exchange}",
+            ]
         )
-        for opportunity in profitable
-    )
     return "\n".join(lines)
 
 
