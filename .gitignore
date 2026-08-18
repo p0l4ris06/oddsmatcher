@@ -15,6 +15,21 @@ venv/
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+credentials*.json
+secrets*.json
+*.sqlite
+*.sqlite3
+*.db
+
+# Runtime output
+*.log
+logs/
 
 # Build and packaging
 dist/
