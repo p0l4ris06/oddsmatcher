@@ -30,17 +30,31 @@ Performance notes:
     fresh, and get_market_odds returns new Event/Selection objects rather
     than mutating its input, so the cached catalogue stays safe to share
     across concurrent requests.
+
+Rate limiting:
+  * Implements exponential backoff with jitter for transient failures
+  * Respects Retry-After headers on 429/503 responses
+  * Circuit breaker pattern to avoid hammering a failing service
+  * Request weight limits: sum(Weight) * number of market IDs <= 200 per request
 """
 from __future__ import annotations
 
+import asyncio
 import copy
+import random
+import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import TYPE_CHECKING
 
 import httpx
 
 from core.cache import TTLCache
 from core.exchanges.base import ExchangeClient
 from core.models import Event, Selection
+
+if TYPE_CHECKING:
+    from httpx import Response
 
 IDENTITY_LOGIN_URL = "https://identitysso.betfair.com/api/login"
 BETTING_URL = "https://api.betfair.com/exchange/betting/json-rpc/v1"
@@ -61,6 +75,14 @@ EVENT_TYPE_IDS = {
 CATALOGUE_CACHE_TTL_SECONDS = 300  # fixtures/markets move slowly; 5 min is conservative
 MARKET_BOOK_BATCH_SIZE = 40  # safely below Betfair's request-weight/data ceiling
 
+# Rate limit configuration
+MAX_RETRIES = 5
+BASE_BACKOFF_SECONDS = 0.5
+MAX_BACKOFF_SECONDS = 30.0
+JITTER_FACTOR = 0.1  # 10% jitter
+CIRCUIT_BREAKER_THRESHOLD = 5  # consecutive failures before opening circuit
+CIRCUIT_BREAKER_RESET_SECONDS = 60  # time before attempting to close circuit
+
 
 class BetfairClient(ExchangeClient):
     name = "betfair"
@@ -72,6 +94,9 @@ class BetfairClient(ExchangeClient):
         self.session_token: str | None = None
         self._client = httpx.AsyncClient(timeout=timeout)
         self._catalogue_cache = TTLCache(ttl_seconds=CATALOGUE_CACHE_TTL_SECONDS)
+        # Circuit breaker state
+        self._consecutive_failures = 0
+        self._circuit_open_until: float = 0.0
 
     async def login(self) -> None:
         headers = {
@@ -96,6 +121,14 @@ class BetfairClient(ExchangeClient):
     async def _rpc(self, method: str, params: dict) -> dict | list:
         if not self.session_token:
             raise RuntimeError("Call login() before making API requests")
+
+        # Check circuit breaker
+        if time.monotonic() < self._circuit_open_until:
+            raise RuntimeError(
+                f"Circuit breaker open for Betfair API; retry after "
+                f"{self._circuit_open_until - time.monotonic():.1f}s"
+            )
+
         headers = {
             "X-Application": self.app_key,
             "X-Authentication": self.session_token,
@@ -107,12 +140,99 @@ class BetfairClient(ExchangeClient):
             "params": params,
             "id": 1,
         }
-        resp = await self._client.post(BETTING_URL, json=payload, headers=headers)
-        resp.raise_for_status()
-        body = resp.json()
-        if "error" in body:
-            raise RuntimeError(f"Betfair API error calling {method}: {body['error']}")
-        return body["result"]
+
+        last_exception: Exception | None = None
+        for attempt in range(MAX_RETRIES):
+            try:
+                resp = await self._client.post(BETTING_URL, json=payload, headers=headers)
+
+                # Handle rate limiting (429) and service unavailable (503)
+                if resp.status_code in (429, 503):
+                    # Respect Retry-After header if present
+                    retry_after = self._get_retry_after(resp)
+                    if retry_after is not None:
+                        wait_time = retry_after
+                    else:
+                        # Exponential backoff with jitter
+                        wait_time = min(
+                            BASE_BACKOFF_SECONDS * (2 ** attempt) + random.uniform(0, JITTER_FACTOR),
+                            MAX_BACKOFF_SECONDS,
+                        )
+                    await asyncio.sleep(wait_time)
+                    continue
+
+                resp.raise_for_status()
+                body = resp.json()
+
+                # Handle API-level errors (e.g., TOO_MUCH_DATA, INVALID_SESSION_INFORMATION)
+                if "error" in body:
+                    error_data = body["error"]
+                    error_code = error_data.get("code", "")
+                    # Some error codes should trigger a retry
+                    if error_code in (
+                        "TOO_MUCH_DATA",
+                        "SERVICE_BUSY",
+                        "TIMEOUT",
+                        "INTERNAL_ERROR",
+                    ):
+                        wait_time = min(
+                            BASE_BACKOFF_SECONDS * (2 ** attempt) + random.uniform(0, JITTER_FACTOR),
+                            MAX_BACKOFF_SECONDS,
+                        )
+                        await asyncio.sleep(wait_time)
+                        continue
+                    raise RuntimeError(
+                        f"Betfair API error calling {method}: {error_data}"
+                    )
+
+                # Success - reset consecutive failures
+                self._consecutive_failures = 0
+                return body["result"]
+
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.HTTPStatusError) as e:
+                last_exception = e
+                # Increment consecutive failures for circuit breaker
+                self._consecutive_failures += 1
+                if self._consecutive_failures >= CIRCUIT_BREAKER_THRESHOLD:
+                    self._circuit_open_until = time.monotonic() + CIRCUIT_BREAKER_RESET_SECONDS
+                    raise RuntimeError(
+                        f"Circuit breaker opened after {self._consecutive_failures} "
+                        f"consecutive failures; will retry after "
+                        f"{CIRCUIT_BREAKER_RESET_SECONDS}s"
+                    )
+
+                # Exponential backoff with jitter for network/timeout errors
+                wait_time = min(
+                    BASE_BACKOFF_SECONDS * (2 ** attempt) + random.uniform(0, JITTER_FACTOR),
+                    MAX_BACKOFF_SECONDS,
+                )
+                await asyncio.sleep(wait_time)
+
+        # All retries exhausted
+        self._consecutive_failures += 1
+        if self._consecutive_failures >= CIRCUIT_BREAKER_THRESHOLD:
+            self._circuit_open_until = time.monotonic() + CIRCUIT_BREAKER_RESET_SECONDS
+        raise RuntimeError(
+            f"Betfair API call {method} failed after {MAX_RETRIES} attempts: {last_exception}"
+        )
+
+    def _get_retry_after(self, response: httpx.Response) -> float | None:
+        """Extract Retry-After header value in seconds."""
+        retry_after = response.headers.get("Retry-After")
+        if not retry_after:
+            return None
+        try:
+            # Retry-After can be seconds (integer) or HTTP-date
+            return float(retry_after)
+        except ValueError:
+            # Try parsing as HTTP-date
+            try:
+                dt = parsedate_to_datetime(retry_after)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+            except Exception:
+                return None
 
     async def list_event_types(self) -> list[dict]:
         """Live, authoritative sport -> eventTypeId mapping, per Betfair's account/region."""
