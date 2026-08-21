@@ -1,0 +1,42 @@
+{
+  "profiles": [
+    {
+      "name": "Ladbrokes £20 Free Bet",
+      "enabled": true,
+      "type": "FREE_BET_SNR",
+      "target_bookmakers": ["Ladbrokes"],
+      "stake": 20.0,
+      "min_back_odds": 4.5,
+      "max_back_odds": 8.0,
+      "min_retention_percentage": 75.0,
+      "min_exchange_liquidity": 20.0,
+      "require_liability_coverage": true,
+      "exchange_commission": 0.02
+    },
+    {
+      "name": "Coral £10 Free Bet",
+      "enabled": true,
+      "type": "FREE_BET_SNR",
+      "target_bookmakers": ["Coral"],
+      "stake": 10.0,
+      "min_back_odds": 4.5,
+      "max_back_odds": 8.0,
+      "min_retention_percentage": 75.0,
+      "min_exchange_liquidity": 10.0,
+      "require_liability_coverage": true,
+      "exchange_commission": 0.02
+    },
+    {
+      "name": "All Bookmakers Qualifiers",
+      "enabled": true,
+      "type": "QUALIFYING_BET",
+      "target_bookmakers": ["ALL"],
+      "min_back_odds": 1.5,
+      "max_back_odds": 2.0,
+      "min_rating_percentage": 97.0,
+      "min_exchange_liquidity": 50.0,
+      "require_liability_coverage": false,
+      "exchange_commission": 0.02
+    }
+  ]
+}

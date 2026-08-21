@@ -10,7 +10,8 @@ Standard Qualifying Bet (own money, stake returned if you win the back bet):
 
 Free Bet, Stake Not Returned (SNR):
     Lay_Stake  = (Free_Bet_Stake * (Back_Odds - 1)) / (Lay_Odds - Commission)
-    Rating %   = ((Back_Odds - 1) / (Lay_Odds - Commission)) * 100
+    Profit     = Lay_Stake * (1 - Commission)
+    Rating %   = (Profit / Free_Bet_Stake) * 100
 
 Commission is a decimal fraction of the exchange's cut on net winnings
 (e.g. 5% -> 0.05), applied against lay odds per the standard calculator
@@ -42,9 +43,10 @@ def free_bet_snr_lay_stake(free_bet_stake: float, back_odds: float, lay_odds: fl
 
 
 def free_bet_snr_rating_percentage(back_odds: float, lay_odds: float, commission: float = 0.0) -> float:
-    if lay_odds - commission <= 0:
+    denominator = lay_odds - commission
+    if denominator <= 0:
         raise ValueError("lay_odds - commission must be positive")
-    return ((back_odds - 1) / (lay_odds - commission)) * 100
+    return (((back_odds - 1) / denominator) * (1 - commission)) * 100
 
 
 def lay_liability(lay_stake: float, lay_odds: float) -> float:

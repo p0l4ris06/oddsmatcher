@@ -30,10 +30,11 @@ def test_free_bet_snr_lay_stake_matches_spec_formula():
     assert result == pytest.approx(expected)
 
 
-def test_free_bet_snr_rating_percentage_matches_spec_formula():
+def test_free_bet_snr_rating_percentage_matches_guaranteed_profit_formula():
     result = free_bet_snr_rating_percentage(back_odds=4.0, lay_odds=4.2, commission=0.02)
-    expected = ((4.0 - 1) / (4.2 - 0.02)) * 100
-    assert result == pytest.approx(expected)
+    expected_lay_stake = (20 * (4.0 - 1)) / (4.2 - 0.02)
+    expected_profit = expected_lay_stake * (1 - 0.02)
+    assert result == pytest.approx(expected_profit / 20 * 100)
 
 
 def test_lay_liability():

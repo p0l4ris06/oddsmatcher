@@ -24,6 +24,7 @@ import asyncio
 import pandas as pd
 import streamlit as st
 
+from core.bankroll_guard import BankrollPolicy
 from core.bookmakers.odds_api import TheOddsAPIClient
 from core.config import settings
 from core.exchanges.betfair import BetfairClient
@@ -52,11 +53,75 @@ with st.sidebar:
     commission = st.slider("Exchange commission (%)", 0.0, 10.0, settings.default_commission * 100, 0.5) / 100
     threshold = st.slider("Fuzzy match threshold", 50, 100, settings.fuzzy_match_threshold, 1)
     min_liquidity_only = st.checkbox("Hide opportunities with insufficient liquidity", value=True)
+    
+    st.divider()
+    st.header("Bankroll Guard (optional)")
+    use_bankroll_guard = st.checkbox("Enable bankroll guard", value=False)
+    
+    available_cash = None
+    exchange_balance = None
+    open_liability = 0.0
+    bankroll_policy = None
+    
+    if use_bankroll_guard:
+        available_cash = st.number_input(
+            "Available cash (£)",
+            min_value=0.0,
+            value=100.0,
+            step=10.0,
+            help="Cash available for back stakes (exclude overdraft/credit)",
+        )
+        exchange_balance = st.number_input(
+            "Exchange balance (£)",
+            min_value=0.0,
+            value=200.0,
+            step=10.0,
+            help="Cleared cash at the exchange for liability coverage",
+        )
+        open_liability = st.number_input(
+            "Current open liability (£)",
+            min_value=0.0,
+            value=0.0,
+            step=10.0,
+            help="Already-committed lay liability from open bets",
+        )
+        exchange_buffer = st.number_input(
+            "Exchange buffer (£)",
+            min_value=0.0,
+            value=20.0,
+            step=5.0,
+            help="Safety margin kept on top of liability at exchange",
+        )
+        max_open_liability = st.number_input(
+            "Max total open liability (£)",
+            min_value=0.0,
+            value=150.0,
+            step=10.0,
+            help="Hard cap on combined open liability (0 = no limit)",
+        )
+        require_positive_profit = st.checkbox("Require positive profit", value=True)
+        
+        bankroll_policy = BankrollPolicy(
+            exchange_buffer=exchange_buffer,
+            max_open_liability=max_open_liability if max_open_liability > 0 else None,
+            require_positive_profit=require_positive_profit,
+        )
+    
     fetch_clicked = st.button("Fetch opportunities", type="primary")
 
 
-async def _fetch(sport_key: str, mode: OpportunityMode, stake: float, commission: float,
-                  threshold: int, min_liquidity_only: bool) -> list[Opportunity]:
+async def _fetch(
+    sport_key: str,
+    mode: OpportunityMode,
+    stake: float,
+    commission: float,
+    threshold: int,
+    min_liquidity_only: bool,
+    bankroll_policy: BankrollPolicy | None,
+    available_cash: float | None,
+    exchange_balance: float | None,
+    open_liability: float,
+) -> list[Opportunity]:
     exchange = BetfairClient(
         app_key=settings.betfair.app_key,
         username=settings.betfair.username,
@@ -75,6 +140,10 @@ async def _fetch(sport_key: str, mode: OpportunityMode, stake: float, commission
             fuzzy_threshold=threshold,
             max_time_delta_minutes=settings.max_event_time_delta_minutes,
             min_liquidity_only=min_liquidity_only,
+            bankroll_policy=bankroll_policy,
+            available_cash=available_cash,
+            exchange_balance=exchange_balance,
+            open_liability=open_liability,
         )
     finally:
         await asyncio.gather(bookmaker.aclose(), exchange.aclose())
@@ -88,7 +157,20 @@ if fetch_clicked:
     else:
         with st.spinner("Fetching odds and computing opportunities..."):
             try:
-                results = asyncio.run(_fetch(sport, mode, stake, commission, threshold, min_liquidity_only))
+                results = asyncio.run(
+                    _fetch(
+                        sport,
+                        mode,
+                        stake,
+                        commission,
+                        threshold,
+                        min_liquidity_only,
+                        bankroll_policy,
+                        available_cash,
+                        exchange_balance,
+                        open_liability,
+                    )
+                )
             except Exception as exc:  # surface API/auth errors directly in the UI
                 st.error(f"Failed to fetch opportunities: {exc}")
                 results = []

@@ -59,6 +59,7 @@ EVENT_TYPE_IDS = {
 }
 
 CATALOGUE_CACHE_TTL_SECONDS = 300  # fixtures/markets move slowly; 5 min is conservative
+MARKET_BOOK_BATCH_SIZE = 40  # safely below Betfair's request-weight/data ceiling
 
 
 class BetfairClient(ExchangeClient):
@@ -160,13 +161,17 @@ class BetfairClient(ExchangeClient):
         if not market_ids:
             return []
 
-        books = await self._rpc(
-            "listMarketBook",
-            {
-                "marketIds": market_ids,
-                "priceProjection": {"priceData": ["EX_BEST_OFFERS"]},
-            },
-        )
+        books: list[dict] = []
+        for start in range(0, len(market_ids), MARKET_BOOK_BATCH_SIZE):
+            batch = market_ids[start : start + MARKET_BOOK_BATCH_SIZE]
+            batch_books = await self._rpc(
+                "listMarketBook",
+                {
+                    "marketIds": batch,
+                    "priceProjection": {"priceData": ["EX_BEST_OFFERS"]},
+                },
+            )
+            books.extend(batch_books)
         books_by_market = {b["marketId"]: b for b in books}
 
         # Build fresh Event/Selection objects rather than mutating the

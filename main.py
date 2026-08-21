@@ -21,6 +21,7 @@ from dataclasses import asdict
 
 from fastapi import FastAPI, HTTPException, Query, Request
 
+from core.bankroll_guard import BankrollPolicy
 from core.bookmakers.odds_api import TheOddsAPIClient
 from core.config import settings
 from core.exchanges.betfair import BetfairClient
@@ -63,6 +64,13 @@ async def opportunities(
     stake: float = Query(50.0, gt=0),
     commission: float | None = Query(default=None),
     min_liquidity_only: bool = Query(False),
+    # Bankroll guard parameters
+    available_cash: float | None = Query(default=None, description="Available cash for back stakes"),
+    exchange_balance: float | None = Query(default=None, description="Exchange cleared cash balance"),
+    open_liability: float = Query(0.0, ge=0, description="Current open liability from other bets"),
+    exchange_buffer: float = Query(0.0, ge=0, description="Safety margin on exchange balance"),
+    max_open_liability: float | None = Query(default=None, ge=0, description="Hard cap on total open liability"),
+    require_positive_profit: bool = Query(True, description="Reject opportunities with non-positive profit"),
 ):
     bookmaker = request.app.state.bookmaker
     exchange = request.app.state.exchange
@@ -70,6 +78,20 @@ async def opportunities(
         raise HTTPException(status_code=503, detail="THE_ODDS_API_KEY is not set -- see .env.example")
     if exchange is None:
         raise HTTPException(status_code=503, detail="Betfair credentials are not fully set -- see .env.example")
+
+    # Build bankroll policy if any parameters provided
+    bankroll_policy = None
+    if any(p is not None for p in [available_cash, exchange_balance, exchange_buffer, max_open_liability]):
+        if available_cash is None or exchange_balance is None:
+            raise HTTPException(
+                status_code=400,
+                detail="available_cash and exchange_balance are required when using bankroll guard",
+            )
+        bankroll_policy = BankrollPolicy(
+            exchange_buffer=exchange_buffer,
+            max_open_liability=max_open_liability,
+            require_positive_profit=require_positive_profit,
+        )
 
     results = await find_opportunities(
         bookmaker=bookmaker,
@@ -81,6 +103,10 @@ async def opportunities(
         fuzzy_threshold=settings.fuzzy_match_threshold,
         max_time_delta_minutes=settings.max_event_time_delta_minutes,
         min_liquidity_only=min_liquidity_only,
+        bankroll_policy=bankroll_policy,
+        available_cash=available_cash,
+        exchange_balance=exchange_balance,
+        open_liability=open_liability,
     )
     return [asdict(o) for o in results]
 

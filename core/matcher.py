@@ -1,5 +1,4 @@
-"""
-Orchestration layer: fetch odds from a bookmaker provider and an exchange
+"""Orchestration layer: fetch odds from a bookmaker provider and an exchange
 client, resolve which events/selections correspond to each other, run them
 through the math engine, and return ranked opportunities.
 
@@ -7,12 +6,12 @@ The bookmaker fetch and the exchange fetch don't depend on each other, so
 they run concurrently via asyncio.gather rather than back-to-back -- wall
 clock time is roughly max(bookmaker_latency, exchange_latency) instead of
 their sum. The two exchange calls (list_events then get_market_odds) stay
-sequential since the second genuinely needs the first's market IDs.
-"""
+sequential since the second genuinely needs the first's market IDs."""
 from __future__ import annotations
 
 import asyncio
 
+from core.bankroll_guard import BankrollDecision, BankrollPolicy, assess_opportunity
 from core.bookmakers.base import BookmakerOddsProvider
 from core.entity_resolution import match_events, match_selection
 from core.exchanges.base import ExchangeClient
@@ -42,6 +41,10 @@ async def find_opportunities(
     fuzzy_threshold: int = 80,
     max_time_delta_minutes: int = 180,
     min_liquidity_only: bool = False,
+    bankroll_policy: BankrollPolicy | None = None,
+    available_cash: float | None = None,
+    exchange_balance: float | None = None,
+    open_liability: float = 0.0,
 ) -> list[Opportunity]:
     bookmaker_events, exchange_events = await asyncio.gather(
         bookmaker.get_odds(sport_key),
@@ -82,25 +85,45 @@ async def find_opportunities(
             if min_liquidity_only and not liquidity_ok:
                 continue
 
-            opportunities.append(
-                Opportunity(
-                    event_name=pair.bookmaker_event.name,
-                    selection_name=bk_selection.name,
-                    mode=mode,
-                    bookmaker=pair.bookmaker_event.provider,
-                    exchange=exchange.name,
-                    back_odds=back_odds,
-                    lay_odds=lay_odds,
-                    stake=stake,
-                    lay_stake=round(lay_stake, 2),
-                    liability=round(lay_liability(lay_stake, lay_odds), 2),
-                    rating_percentage=round(rating, 3),
-                    commission=commission,
-                    available_liquidity=ex_selection.available_to_lay,
-                    liquidity_sufficient=liquidity_ok,
-                    match_confidence=round(pair.confidence, 1),
-                    start_time=pair.bookmaker_event.start_time,
-                )
+            opportunity = Opportunity(
+                event_name=pair.bookmaker_event.name,
+                selection_name=bk_selection.name,
+                mode=mode,
+                bookmaker=pair.bookmaker_event.provider,
+                exchange=exchange.name,
+                back_odds=back_odds,
+                lay_odds=lay_odds,
+                stake=stake,
+                lay_stake=round(lay_stake, 2),
+                liability=round(lay_liability(lay_stake, lay_odds), 2),
+                rating_percentage=round(rating, 3),
+                commission=commission,
+                available_liquidity=ex_selection.available_to_lay,
+                liquidity_sufficient=liquidity_ok,
+                match_confidence=round(pair.confidence, 1),
+                start_time=pair.bookmaker_event.start_time,
             )
+
+            # Apply bankroll guard if configured
+            if bankroll_policy is not None and available_cash is not None and exchange_balance is not None:
+                decision = assess_opportunity(
+                    {
+                        "stake": opportunity.stake,
+                        "liability": opportunity.liability,
+                        "profit": opportunity.liability * (
+                            opportunity.rating_percentage / 100 - 1
+                        )
+                        if opportunity.mode == OpportunityMode.QUALIFYING
+                        else opportunity.stake * opportunity.rating_percentage / 100,
+                    },
+                    available_cash=available_cash,
+                    exchange_balance=exchange_balance,
+                    open_liability=open_liability,
+                    policy=bankroll_policy,
+                )
+                if not decision.approved:
+                    continue
+
+            opportunities.append(opportunity)
 
     return sorted(opportunities, key=lambda o: o.rating_percentage, reverse=True)
