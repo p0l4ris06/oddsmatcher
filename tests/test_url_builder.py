@@ -144,7 +144,11 @@ def test_explicit_urls_take_precedence_over_generated_links():
             "exchange_url": "https://tracking.example/exchange-event",
         }
     )
+    # Explicit URLs should appear with emoji prefixes
+    assert "📱 Back: https://tracking.example/bookie-event" in message
+    assert "📱 Lay: https://tracking.example/exchange-event" in message
+    # And they should be at the end of the message
     assert message.endswith(
-        "https://tracking.example/bookie-event\n"
-        "https://tracking.example/exchange-event"
+        "📱 Back: https://tracking.example/bookie-event\n"
+        "📱 Lay: https://tracking.example/exchange-event"
     )
