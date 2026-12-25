@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from core.exchanges.betfair import BetfairClient
 from core.models import Event, Selection
@@ -77,3 +77,95 @@ def test_get_market_odds_skips_events_without_market_ids():
 
     assert result == []
     assert calls == 0
+
+
+def _market(index: int, start: datetime) -> dict:
+    return {
+        "marketId": f"1.{index}",
+        "marketStartTime": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+        "event": {"id": str(index), "name": f"Home {index} v Away {index}"},
+        "runners": [{"selectionId": index, "runnerName": f"Home {index}"}],
+    }
+
+
+def _list_events_against(markets: list[dict], *sport_keys: str):
+    """Run list_events against a fake catalogue that honours the request's filters."""
+    client = BetfairClient("app-key", "user", "password")
+    client.session_token = "session"
+    requests: list[dict] = []
+
+    async def fake_rpc(method: str, params: dict):
+        assert method == "listMarketCatalogue"
+        requests.append(params)
+        window = params["filter"]["marketStartTime"]
+        inside = [
+            m for m in markets if window["from"] <= m["marketStartTime"][:19] + "Z" <= window["to"]
+        ]
+        if params.get("sort") == "FIRST_TO_START":
+            inside.sort(key=lambda m: m["marketStartTime"])
+        return inside[: params["maxResults"]]
+
+    async def run():
+        try:
+            return [await client.list_events(key) for key in sport_keys]
+        finally:
+            await client.aclose()
+
+    client._rpc = fake_rpc  # type: ignore[method-assign]
+    return asyncio.run(run()), requests
+
+
+def test_list_events_finds_a_late_kickoff_behind_hundreds_of_other_markets():
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    markets = [_market(i, now + timedelta(hours=1, seconds=i)) for i in range(600)]
+    markets.append(_market(9999, now + timedelta(hours=30)))
+
+    (events,), requests = _list_events_against(markets, "soccer")
+
+    assert "9999" in {event.event_id for event in events}
+    assert len(events) == 601
+    assert len(requests) == 1
+
+
+def test_list_events_pages_past_one_full_response_without_duplicates():
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    markets = [_market(i, now + timedelta(hours=1, seconds=i)) for i in range(2300)]
+
+    (events,), requests = _list_events_against(markets, "soccer")
+
+    assert len(events) == len({event.market_id for event in events}) == 2300
+    assert len(requests) == 3
+
+
+def test_list_events_ignores_started_and_distant_fixtures():
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    markets = [
+        _market(1, now - timedelta(hours=1)),
+        _market(2, now + timedelta(hours=1)),
+        _market(3, now + timedelta(days=30)),
+    ]
+
+    (events,), _ = _list_events_against(markets, "soccer")
+
+    assert [event.event_id for event in events] == ["2"]
+
+
+def test_list_events_stops_and_warns_when_a_page_makes_no_progress(caplog):
+    kickoff = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=1)
+    markets = [_market(i, kickoff) for i in range(1500)]
+
+    (events,), requests = _list_events_against(markets, "soccer")
+
+    assert len(events) == 1000
+    assert len(requests) == 2
+    assert "incomplete" in caplog.text
+
+
+def test_league_keys_use_the_soccer_event_type_and_share_one_listing():
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    markets = [_market(1, now + timedelta(hours=1))]
+
+    results, requests = _list_events_against(markets, "soccer_epl", "soccer_efl_champ")
+
+    assert [len(events) for events in results] == [1, 1]
+    assert [request["filter"]["eventTypeIds"] for request in requests] == [["1"]]

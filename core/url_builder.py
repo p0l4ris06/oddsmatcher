@@ -11,6 +11,8 @@ import unicodedata
 from datetime import date, datetime
 from urllib.parse import quote, urlencode
 
+from core.names import canonical_bookmaker
+
 SPORT_ALIASES = {
     "soccer": "football",
     "association football": "football",
@@ -85,7 +87,7 @@ def generate_event_link(
     Bookmaker exact links require provider event IDs. Betfair prefers a market
     ID, then an event ID, and otherwise falls back to the competition/sport.
     """
-    provider = bookie_name.strip().casefold().replace(" ", "")
+    provider = canonical_bookmaker(bookie_name)
     normalized_sport = _normalize_sport(sport)
     event_slug = slugify_event_name(event_name)
     competition_slug = slugify_event_name(competition) if competition else None

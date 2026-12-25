@@ -7,12 +7,15 @@ provider-specific key such as ``soccer_epl`` is used directly.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timezone
 
 import httpx
 
 from core.bookmakers.base import BookmakerOddsProvider
 from core.models import Event, Selection
+
+logger = logging.getLogger(__name__)
 
 BASE_URL = "https://api.the-odds-api.com/v4"
 
@@ -75,6 +78,9 @@ class TheOddsAPIClient(BookmakerOddsProvider):
             },
         )
         response.raise_for_status()
+        remaining = response.headers.get("x-requests-remaining")
+        if remaining is not None:
+            logger.info("The Odds API: %s credits left after %s", remaining, sport_key)
         fixtures = response.json()
 
         events: list[Event] = []

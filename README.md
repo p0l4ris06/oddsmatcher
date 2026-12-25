@@ -50,8 +50,8 @@ tests/                   pytest coverage for the math engine and entity resoluti
 Everything I/O-bound is `async` and runs on `httpx.AsyncClient`, for two reasons:
 
 - **Concurrency**: `matcher.find_opportunities` fetches the bookmaker odds and the
-  exchange odds at the same time (`asyncio.gather`), not back-to-back — wall clock
-  is roughly `max(bookmaker_latency, exchange_latency)` instead of their sum.
+  exchange fixture list at the same time (`asyncio.gather`), not back-to-back.
+  Exchange prices are fetched afterwards, and only for fixtures that matched.
   `tests/test_matcher.py` has a regression test that actually measures this rather
   than just trusting the code reads right.
 - **Connection reuse**: each client holds one `httpx.AsyncClient` for its whole
@@ -115,6 +115,13 @@ Sign up at [the-odds-api.com](https://the-odds-api.com) for a free key (500
 credits/month at time of writing — each call costs `markets × regions` credits,
 so keep queries narrow while testing). Put it in `THE_ODDS_API_KEY`.
 
+Use a league key such as `soccer_epl` where you can: it costs one credit per
+fetch. The generic `soccer` fetches every active football league at one credit
+each. The daemon defaults to `soccer_epl` (`ODDS_SPORTS`), but at its default
+300-second interval even that uses 288 credits a day, so raise
+`SCRAPER_INTERVAL_SECONDS` on the free tier. The credits left are logged after
+each fetch.
+
 Coverage is roughly 40 mainstream UK/EU/US bookmakers; it doesn't include
 Betfair Exchange or sharp books, which is fine here since the exchange side is
 handled separately.
@@ -139,7 +146,7 @@ FastAPI backend (headless):
 
 ```bash
 uvicorn main:app --host 0.0.0.0 --port 8000 --workers 4
-# GET /opportunities?sport=soccer&mode=qualifying&stake=50&commission=0.05
+# GET /opportunities?sport=soccer_epl&mode=qualifying&stake=50&commission=0.05
 ```
 
 ## Running the tests

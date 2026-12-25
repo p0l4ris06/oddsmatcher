@@ -24,6 +24,7 @@ import httpx
 from core.cache import TTLCache
 from core.exchanges.base import ExchangeClient
 from core.models import Event, Selection
+from core.names import exchange_sport
 
 BASE_URL = "https://api.smarkets.com/v3"
 EVENT_LIST_CACHE_TTL_SECONDS = 300
@@ -99,6 +100,7 @@ class SmarketsClient(ExchangeClient):
         return {"Authorization": f"Session-Token {self.session_token}"}
 
     async def list_events(self, sport_key: str) -> list[Event]:
+        sport_key = exchange_sport(sport_key)
         cached = self._event_cache.get(sport_key)
         if cached is not None:
             return cached

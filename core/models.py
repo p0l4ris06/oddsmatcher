@@ -71,3 +71,4 @@ class Opportunity:
     liquidity_sufficient: bool
     match_confidence: float
     start_time: datetime
+    profit: Optional[float] = None  # equalised result in GBP; negative = qualifying loss
