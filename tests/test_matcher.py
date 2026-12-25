@@ -163,3 +163,46 @@ def test_concurrent_fetch_does_not_serialize_bookmaker_and_exchange_calls():
     # Concurrent: ~0.2s. Sequential would be ~0.4s+. 0.35s leaves headroom
     # for scheduler jitter while still catching a regression to sequential.
     assert elapsed < 0.35
+
+
+def test_prices_only_matched_fixtures_and_each_one_once():
+    requested: list[list[str]] = []
+
+    class TwoBookmakers(FakeBookmaker):
+        async def get_odds(self, sport_key: str) -> list[Event]:
+            first = (await super().get_odds(sport_key))[0]
+            second = (await super().get_odds(sport_key))[0]
+            second.provider = "coral"
+            return [first, second]
+
+    class BusyExchange(FakeExchange):
+        async def list_events(self, sport_key: str) -> list[Event]:
+            matched = await super().list_events(sport_key)
+            unrelated = [
+                Event("betfair", f"x{i}", f"Town {i} v City {i}", sport_key, KICKOFF, market_id=f"9.{i}")
+                for i in range(50)
+            ]
+            return unrelated + matched
+
+        async def get_market_odds(self, events: list[Event]) -> list[Event]:
+            requested.append([event.market_id for event in events])
+            return await super().get_market_odds(events)
+
+    results = asyncio.run(find_opportunities(TwoBookmakers(), BusyExchange(), "soccer_epl"))
+
+    assert requested == [["1.234"]]
+    assert {r.bookmaker for r in results} == {"bet365", "coral"}
+    assert len(results) == 6
+
+
+def test_profit_matches_the_result_of_either_outcome():
+    for mode in OpportunityMode:
+        results = asyncio.run(
+            find_opportunities(FakeBookmaker(), FakeExchange(), "soccer", mode=mode, stake=10.0)
+        )
+        for r in results:
+            stake_lost = 0 if mode == OpportunityMode.FREE_BET_SNR else r.stake
+            back_wins = r.stake * (r.back_odds - 1) - r.liability
+            lay_wins = r.lay_stake * (1 - r.commission) - stake_lost
+            assert abs(r.profit - back_wins) < 0.03
+            assert abs(r.profit - lay_wins) < 0.03

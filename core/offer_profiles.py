@@ -7,6 +7,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
+from core.names import canonical_bookmaker
+
 
 FREE_BET_SNR = "FREE_BET_SNR"
 QUALIFYING_BET = "QUALIFYING_BET"
@@ -136,8 +138,8 @@ def _mapping(item: Any) -> dict[str, Any]:
 
 
 def _bookmaker_matches(profile: AlertProfile, bookmaker: Any) -> bool:
-    targets = {name.casefold() for name in profile.target_bookmakers}
-    return "all" in targets or str(bookmaker).strip().casefold() in targets
+    targets = {canonical_bookmaker(name) for name in profile.target_bookmakers}
+    return "all" in targets or canonical_bookmaker(bookmaker) in targets
 
 
 def _enrich(candidate: Mapping[str, Any], profile: AlertProfile) -> dict[str, Any] | None:

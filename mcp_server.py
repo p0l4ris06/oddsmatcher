@@ -9,6 +9,7 @@ from core.exchanges.betfair import BetfairClient
 from core.exchanges.smarkets import SmarketsClient
 from core.matcher import find_opportunities
 from core.models import OpportunityMode
+from core.names import canonical_bookmaker
 
 mcp = FastMCP("Oddsmatcher")
 
@@ -73,7 +74,7 @@ async def get_arbs(
         await exchange_client.aclose()
 
     allowed_bookmakers = {
-        name.strip().casefold() for name in (my_free_bets or []) if name.strip()
+        canonical_bookmaker(name) for name in (my_free_bets or []) if name.strip()
     }
     profitable = [
         opportunity
@@ -81,7 +82,7 @@ async def get_arbs(
         if opportunity.rating_percentage > min_rating
         and (
             not allowed_bookmakers
-            or opportunity.bookmaker.strip().casefold() in allowed_bookmakers
+            or canonical_bookmaker(opportunity.bookmaker) in allowed_bookmakers
         )
     ]
     if not profitable:

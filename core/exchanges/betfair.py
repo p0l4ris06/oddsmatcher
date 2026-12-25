@@ -41,9 +41,10 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 import random
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
@@ -52,11 +53,14 @@ import httpx
 from core.cache import TTLCache
 from core.exchanges.base import ExchangeClient
 from core.models import Event, Selection
+from core.names import exchange_sport
 
 if TYPE_CHECKING:
     from httpx import Response
 
 IDENTITY_LOGIN_URL = "https://identitysso.betfair.com/api/login"
+logger = logging.getLogger(__name__)
+
 BETTING_URL = "https://api.betfair.com/exchange/betting/json-rpc/v1"
 
 # Commonly used event type IDs. Not exhaustive -- call list_event_types() for
@@ -73,6 +77,9 @@ EVENT_TYPE_IDS = {
 }
 
 CATALOGUE_CACHE_TTL_SECONDS = 300  # fixtures/markets move slowly; 5 min is conservative
+CATALOGUE_PAGE_SIZE = 1000  # Betfair's maximum; the projections used below have zero weight
+MAX_CATALOGUE_PAGES = 5
+DEFAULT_LOOKAHEAD_HOURS = 72.0
 MARKET_BOOK_BATCH_SIZE = 40  # safely below Betfair's request-weight/data ceiling
 
 # Rate limit configuration
@@ -87,10 +94,18 @@ CIRCUIT_BREAKER_RESET_SECONDS = 60  # time before attempting to close circuit
 class BetfairClient(ExchangeClient):
     name = "betfair"
 
-    def __init__(self, app_key: str, username: str, password: str, timeout: float = 10.0):
+    def __init__(
+        self,
+        app_key: str,
+        username: str,
+        password: str,
+        timeout: float = 10.0,
+        lookahead_hours: float = DEFAULT_LOOKAHEAD_HOURS,
+    ):
         self.app_key = app_key
         self.username = username
         self.password = password
+        self.lookahead_hours = lookahead_hours
         self.session_token: str | None = None
         self._client = httpx.AsyncClient(timeout=timeout)
         self._catalogue_cache = TTLCache(ttl_seconds=CATALOGUE_CACHE_TTL_SECONDS)
@@ -239,24 +254,13 @@ class BetfairClient(ExchangeClient):
         return await self._rpc("listEventTypes", {"filter": {}})
 
     async def list_events(self, sport_key: str) -> list[Event]:
-        cached = self._catalogue_cache.get(sport_key)
+        sport = exchange_sport(sport_key)
+        cached = self._catalogue_cache.get(sport)
         if cached is not None:
             return cached
 
-        event_type_id = EVENT_TYPE_IDS.get(sport_key, sport_key)
-        catalogue = await self._rpc(
-            "listMarketCatalogue",
-            {
-                "filter": {
-                    "eventTypeIds": [event_type_id],
-                    "marketTypeCodes": ["MATCH_ODDS"],
-                },
-                "marketProjection": ["EVENT", "RUNNER_DESCRIPTION", "MARKET_START_TIME"],
-                "maxResults": 200,
-            },
-        )
         events: list[Event] = []
-        for market in catalogue:
+        for market in await self._list_upcoming_markets(EVENT_TYPE_IDS.get(sport, sport)):
             event_info = market["event"]
             start = market.get("marketStartTime") or event_info.get("openDate")
             events.append(
@@ -264,7 +268,7 @@ class BetfairClient(ExchangeClient):
                     provider="betfair",
                     event_id=event_info["id"],
                     name=event_info["name"],
-                    sport_key=sport_key,
+                    sport_key=sport,
                     start_time=_parse_betfair_time(start),
                     market_id=market["marketId"],
                     selections=[
@@ -273,8 +277,53 @@ class BetfairClient(ExchangeClient):
                     ],
                 )
             )
-        self._catalogue_cache.set(sport_key, events)
+        self._catalogue_cache.set(sport, events)
         return events
+
+    async def _list_upcoming_markets(self, event_type_id: str) -> list[dict]:
+        """Every match-odds market starting inside the lookahead window, soonest first.
+
+        listMarketCatalogue has no page token, so each further page starts from
+        the last kickoff seen and repeated markets are dropped by ID.
+        """
+        page_start = datetime.now(timezone.utc)
+        window_end = page_start + timedelta(hours=self.lookahead_hours)
+        markets: dict[str, dict] = {}
+
+        for _ in range(MAX_CATALOGUE_PAGES):
+            page = await self._rpc(
+                "listMarketCatalogue",
+                {
+                    "filter": {
+                        "eventTypeIds": [event_type_id],
+                        "marketTypeCodes": ["MATCH_ODDS"],
+                        "marketStartTime": {
+                            "from": _format_betfair_time(page_start),
+                            "to": _format_betfair_time(window_end),
+                        },
+                    },
+                    "marketProjection": ["EVENT", "RUNNER_DESCRIPTION", "MARKET_START_TIME"],
+                    "sort": "FIRST_TO_START",
+                    "maxResults": CATALOGUE_PAGE_SIZE,
+                },
+            )
+            seen_before = len(markets)
+            markets.update((market["marketId"], market) for market in page)
+            if len(page) < CATALOGUE_PAGE_SIZE:
+                return list(markets.values())
+            if len(markets) == seen_before:
+                break
+            last = page[-1]
+            page_start = _parse_betfair_time(
+                last.get("marketStartTime") or last["event"]["openDate"]
+            )
+
+        logger.warning(
+            "Betfair fixture list for event type %s is incomplete after %d markets",
+            event_type_id,
+            len(markets),
+        )
+        return list(markets.values())
 
     async def get_market_odds(self, events: list[Event]) -> list[Event]:
         market_ids = [e.market_id for e in events if e.market_id]
@@ -325,3 +374,7 @@ class BetfairClient(ExchangeClient):
 def _parse_betfair_time(value: str) -> datetime:
     # Betfair returns ISO 8601 UTC timestamps like "2026-08-20T14:00:00.000Z"
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _format_betfair_time(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

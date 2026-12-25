@@ -14,7 +14,6 @@ import signal
 import sys
 import time
 from collections.abc import Iterable
-from dataclasses import asdict
 from datetime import datetime
 
 from core.bankroll_guard import BankrollPolicy, assess_opportunities
@@ -23,7 +22,7 @@ from core.config import settings
 from core.exchanges.betfair import BetfairClient
 from core.matcher import find_opportunities
 from core.models import Opportunity, OpportunityMode
-from core.offer_profiles import load_profiles, process_market_feed
+from core.offer_profiles import AlertProfile, filter_opportunities, load_profiles
 from signal_alerter import SignalAlerter, SignalConfig
 
 logger = logging.getLogger(__name__)
@@ -102,6 +101,40 @@ async def fetch_market_feed(
     return opportunities
 
 
+def select_alerts(
+    feed: Iterable[Opportunity],
+    profiles: Iterable[AlertProfile],
+    *,
+    bankroll_policy: BankrollPolicy | None = None,
+    available_cash: float = 0.0,
+    exchange_balance: float = 0.0,
+    open_liability: float = 0.0,
+) -> tuple[list[dict], int]:
+    """Return the alerts to send and how many the bankroll guard held back.
+
+    The guard runs after profile matching because a free-bet profile replaces
+    the feed's stake, liability and profit with the free bet's own figures.
+    """
+    matches = filter_opportunities(feed, profiles)
+    if bankroll_policy is None:
+        return matches, 0
+
+    decisions = assess_opportunities(
+        matches,
+        available_cash=available_cash,
+        exchange_balance=exchange_balance,
+        open_liability=open_liability,
+        policy=bankroll_policy,
+    )
+    approved = []
+    for match, decision in zip(matches, decisions):
+        if decision.approved:
+            approved.append(match)
+        else:
+            logger.debug("Bankroll guard rejected %s: %s", match["selection_name"], decision.reason)
+    return approved, len(matches) - len(approved)
+
+
 async def run_daemon_async(poll_seconds: float | None = None) -> None:
     global _shutdown
 
@@ -110,7 +143,7 @@ async def run_daemon_async(poll_seconds: float | None = None) -> None:
     interval = poll_seconds or float(os.getenv("SCRAPER_INTERVAL_SECONDS", "300"))
     sports = tuple(
         sport.strip()
-        for sport in os.getenv("ODDS_SPORTS", "soccer,tennis,cricket,boxing").split(",")
+        for sport in os.getenv("ODDS_SPORTS", "soccer_epl").split(",")
         if sport.strip()
     )
     profiles = load_profiles(profiles_path)
@@ -118,8 +151,8 @@ async def run_daemon_async(poll_seconds: float | None = None) -> None:
     # Bankroll guard config from env
     bankroll_enabled = os.getenv("BANKROLL_GUARD_ENABLED", "false").lower() == "true"
     bankroll_policy = None
-    available_cash = None
-    exchange_balance = None
+    available_cash = 0.0
+    exchange_balance = 0.0
     open_liability = 0.0
 
     if bankroll_enabled:
@@ -182,40 +215,30 @@ async def run_daemon_async(poll_seconds: float | None = None) -> None:
                 error = None
                 feed = []
                 alerts_sent = 0
+                alerts_filtered = 0
                 try:
                     feed = await fetch_market_feed(bookmaker, exchange, sports)
 
-                    # Apply bankroll guard if enabled
-                    if bankroll_enabled and available_cash is not None and exchange_balance is not None:
-                        decisions = assess_opportunities(
-                            [asdict(opp) for opp in feed],
-                            available_cash=available_cash,
-                            exchange_balance=exchange_balance,
-                            open_liability=open_liability,
-                            policy=bankroll_policy,
-                        )
-                        # Filter feed to only approved opportunities
-                        approved_feed = []
-                        for opp, decision in zip(feed, decisions):
-                            if decision.approved:
-                                approved_feed.append(opp)
-                            else:
-                                metrics.total_alerts_filtered += 1
-                                logger.debug("Bankroll guard rejected %s: %s", opp.selection_name, decision.reason)
-                        feed = approved_feed
-
-                    matches = process_market_feed(feed, profiles, notify=alerter.notify_bet)
-                    alerts_sent = len(matches)
-                    metrics.total_alerts_sent += alerts_sent
-                    logger.info("Polling cycle: %d candidates, %d profile matches, %d alerts sent",
-                               len(feed), len(matches), alerts_sent)
+                    alerts, alerts_filtered = select_alerts(
+                        feed,
+                        profiles,
+                        bankroll_policy=bankroll_policy,
+                        available_cash=available_cash,
+                        exchange_balance=exchange_balance,
+                        open_liability=open_liability,
+                    )
+                    for alert in alerts:
+                        alerter.notify_bet(alert)
+                        alerts_sent += 1
+                    logger.info("Polling cycle: %d candidates, %d held by bankroll guard, %d alerts sent",
+                               len(feed), alerts_filtered, alerts_sent)
                 except Exception as e:
                     error = str(e)
                     logger.exception("Polling cycle failed")
 
                 cycle_duration = time.monotonic() - cycle_start
                 metrics.record_cycle(cycle_duration, len(feed), alerts_sent,
-                                    metrics.total_alerts_filtered, error)
+                                    alerts_filtered, error)
 
                 # Log metrics every 10 cycles
                 if metrics.cycles_completed % 10 == 0:

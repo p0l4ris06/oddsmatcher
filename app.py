@@ -253,12 +253,30 @@ def cleanup_memory():
         st.session_state.fetch_count = 0
 
 
+# Single leagues first: "soccer" fetches every active league, one credit each.
+SPORT_LABELS = {
+    "soccer_epl": "Football: Premier League",
+    "soccer_efl_champ": "Football: Championship",
+    "soccer_england_league1": "Football: League One",
+    "soccer_england_league2": "Football: League Two",
+    "soccer_spl": "Football: Scottish Premiership",
+    "soccer_fa_cup": "Football: FA Cup",
+    "soccer": "Football: every active league (many credits)",
+    "tennis": "Tennis",
+    "golf": "Golf",
+    "cricket": "Cricket",
+    "rugby_union": "Rugby union",
+    "horse_racing": "Horse racing",
+}
+
 with st.sidebar:
     st.header("Settings")
     sport = st.selectbox(
         "Sport",
-        options=["soccer", "tennis", "golf", "cricket", "rugby_union", "horse_racing"],
+        options=list(SPORT_LABELS),
+        format_func=SPORT_LABELS.__getitem__,
         index=0,
+        help="Each league costs one Odds API credit per fetch.",
     )
     mode_label = st.radio("Mode", options=["Qualifying bet", "Free bet (SNR)"])
     mode = OpportunityMode.QUALIFYING if mode_label == "Qualifying bet" else OpportunityMode.FREE_BET_SNR
